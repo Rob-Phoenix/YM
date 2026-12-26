@@ -1,0 +1,21 @@
+Lean sources for "Boundary-value clauses, integrability conventions, and the
+finite-mass condition in a formal statement of four-dimensional Yang-Mills theory"
+Copyright 2026 Shigemi Ohta
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This archive includes, unmodified, the files
+    YMBoundary/PublicTheory.lean
+    YMBoundary/PublicWilson.lean
+    YMBoundary/ChallengeSpec.lean
+from the repository of the Yang-Mills working group,
+https://github.com/yang-mills-group/YM, commit
+319ecd5274241200b27bb5b143a59133fd670ea6 (path
+submissions/openai-20261028/submission/). That repository is licensed under
+the Apache License, Version 2.0. Its NOTICE file reads in part:
+
+    The group's original code and documentation are licensed under Apache-2.0.
+    Original authorship and third-party notices remain in each submission package.
+
+The original authorship and notices of those files are those given in that
+repository. Inclusion here does not imply endorsement by their authors.
