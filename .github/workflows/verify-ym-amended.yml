@@ -1,0 +1,172 @@
+# Niche paper #1 (Track C): build the Yang–Mills submission, Ohta's
+# OpenAIFiniteMass files, and the team's AmendedSpec statement layer, then
+# run the axiom audit.
+#
+# FORK-LAYOUT version, adapted 2026-12-25 (placement adaptation) from the
+# milestone-2 ci-package workflow of the same name. This file lives at
+# .github/workflows/verify-ym-amended.yml in the Rob-Phoenix fork of
+# yang-mills-group/YM. Differences from the ci-package version (itemized in
+# niche-paper-1's fork-placement PLACEMENT.md):
+#   * Nothing is vendored: the submission project comes with the fork, at
+#     submissions/openai-20261028/submission (its path in the upstream repo
+#     at the pinned commit — verified against the team's clone). Only Ohta's
+#     files (ohta/) and the team's files (niche-paper-1/) are placed on top.
+#   * A pin step (step 2) forces the submission tree to the pinned commit
+#     319ecd5274241200b27bb5b143a59133fd670ea6 in the working tree, so the
+#     build runs against exactly the pinned specification even if the
+#     fork's HEAD has moved past it. Only the submission subtree is touched;
+#     the placed files are not part of it and are never modified by the pin.
+#   * An integrity step records the submission's own SOURCES.sha256 check
+#     (non-gating in run 1; Barry's desk reviews it in the run logs).
+#   * build-amended.sh is invoked through `bash` (the GitHub web UI cannot
+#     set the executable bit on placed files).
+# Kept unchanged from the ci-package design: the Mathlib cache step with the
+# recorded outcome and the banked from-source fallback (blocker B3), the
+# .lake/build cache banking (restore by prefix key; save if: always() under
+# a unique per-run key), the 270-minute continue-on-error submission build,
+# the artifact upload, and the final gate that fails any incomplete run.
+#
+# AUTHORIZATION: Rob (CEO), Dec 25, 2026, 21:50 CST — "Go ahead: build the
+# Yang–Mills and Ohta codebases for paper #1, including on GitHub."
+# (Resolves blocker B1 of milestone-1-log.md; paper #1 build work only.)
+#
+# EXPECTED RUNTIME: the submission is the heavy part (Ohta's Theorem V.2
+# check against it was 18,124 Lean jobs). On 4 vCPU / 16 GB runners, expect
+# more than one run to bank the full build; if the Mathlib cache misses
+# (B3), expect several. Every run banks progress.
+
+name: Verify YM amended spec (niche paper 1)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PINNED_COMMIT: 319ecd5274241200b27bb5b143a59133fd670ea6
+  SUB_PATH: submissions/openai-20261028/submission
+
+jobs:
+  build-and-audit:
+    name: Build submission + Ohta files + AmendedSpec, print axioms
+    runs-on: ubuntu-latest
+    timeout-minutes: 355 # stay under GitHub's 360-minute hard kill
+    steps:
+      - name: Check out the fork (full history, for the pin step)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pin the submission tree to 319ecd52 (working tree only)
+        run: |
+          set -euo pipefail
+          {
+            echo "fork HEAD: $(git rev-parse HEAD)"
+            echo "pinned commit: $PINNED_COMMIT"
+            echo "submission tree at pinned commit: $(git rev-parse "$PINNED_COMMIT:$SUB_PATH")"
+          } | tee pinned-submission.txt
+          git cat-file -e "$PINNED_COMMIT^{commit}" || {
+            echo "ERROR: pinned commit $PINNED_COMMIT is not present in this fork's history." | tee -a pinned-submission.txt
+            exit 1
+          }
+          # Replace the working-tree submission directory with the pinned
+          # commit's version, whatever HEAD currently holds there. Nothing
+          # is committed; the placed files live outside this subtree.
+          rm -rf "$SUB_PATH"
+          git checkout "$PINNED_COMMIT" -- "$SUB_PATH"
+          test -f "$SUB_PATH/lakefile.toml" && test -f "$SUB_PATH/lean-toolchain"
+          echo "submission tree pinned and lakefile/toolchain present" | tee -a pinned-submission.txt
+
+      - name: Record submission integrity check (SOURCES.sha256; non-gating)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd "$SUB_PATH"
+          if sha256sum -c SOURCES.sha256 > "$GITHUB_WORKSPACE/sources-sha256-check.txt" 2>&1; then
+            echo "SOURCES.sha256: all entries verify" | tee "$GITHUB_WORKSPACE/sources-sha256-outcome.txt"
+          else
+            echo "SOURCES.sha256: some entries did not verify — see sources-sha256-check.txt (non-gating in run 1; desk to review)" | tee "$GITHUB_WORKSPACE/sources-sha256-outcome.txt"
+          fi
+
+      - name: Restore submission build cache (.lake/build only)
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+          restore-keys: |
+            ym-sub-lake-build-
+
+      - name: Install elan and the pinned Lean toolchain (v4.32.0)
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          elan default "$(cat lean-toolchain)"
+          lean --version
+          lake --version
+
+      - name: Download Mathlib prebuilt cache (rev 81a5d257; source-build fallback)
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          set -o pipefail
+          if lake exe cache get 2>&1 | tee "$GITHUB_WORKSPACE/cache-get.log"; then
+            echo "cache-get outcome: prebuilt Mathlib oleans fetched" | tee "$GITHUB_WORKSPACE/cache-get-outcome.txt"
+          else
+            echo "cache-get outcome: MISS — Mathlib will build from source across banked runs (blocker B3)" | tee "$GITHUB_WORKSPACE/cache-get-outcome.txt"
+          fi
+
+      - name: Build the submission (WilsonConstruction; bank progress on timeout)
+        id: build-submission
+        timeout-minutes: 270
+        continue-on-error: true
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          set -o pipefail
+          lake build WilsonConstruction 2>&1 | tee "$GITHUB_WORKSPACE/submission-build.log"
+          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/submission-build-exit.txt"
+
+      - name: Save submission build cache (always, unique key per run)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ github.run_id }}
+
+      - name: Compile Ohta's files, AmendedSpec, and run the axiom audit
+        id: compile-ours
+        if: steps.build-submission.outcome == 'success'
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          SUB_DIR="$GITHUB_WORKSPACE/submissions/openai-20261028/submission" \
+          OHTA_DIR="$GITHUB_WORKSPACE/ohta/OpenAIFiniteMass" \
+            bash niche-paper-1/build-amended.sh \
+            2>&1 | tee "$GITHUB_WORKSPACE/amended-build-and-audit.log"
+
+      - name: Upload logs and audit output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ym-amended-verify-run${{ github.run_id }}
+          path: |
+            pinned-submission.txt
+            sources-sha256-check.txt
+            sources-sha256-outcome.txt
+            cache-get.log
+            cache-get-outcome.txt
+            submission-build.log
+            submission-build-exit.txt
+            amended-build-and-audit.log
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Gate — fail the run if any stage did not complete
+        if: steps.build-submission.outcome != 'success' || steps.compile-ours.outcome != 'success'
+        run: |
+          echo "Run incomplete (submission build: ${{ steps.build-submission.outcome }}, compile/audit: ${{ steps.compile-ours.outcome }})."
+          echo "Progress was banked to the cache; re-run this workflow to resume."
+          exit 1
