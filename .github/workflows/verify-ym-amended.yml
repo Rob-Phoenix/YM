@@ -94,9 +94,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+          key: ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
           restore-keys: |
-            ym-sub-lake-build-
+            ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json') }}-
 
       - name: Install elan and the pinned Lean toolchain (v4.32.0)
         working-directory: submissions/openai-20261028/submission
@@ -134,7 +134,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ github.run_id }}
+          key: ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ github.run_id }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
 
       - name: Compile Ohta's files, AmendedSpec, and run the axiom audit
         id: compile-ours
