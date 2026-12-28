@@ -15,7 +15,7 @@
 #   shard-bridge  Builds the WilsonConstruction roots PublicView and
 #                 WilsonBridge (plus their upstream closures). Saves its
 #                 .lake/build slice under a shard-scoped key.
-#   shard-contact Builds the WilsonConstruction roots ContactSpec and
+#   shard-contact  Builds the WilsonConstruction roots ContactSpec and
 #                 ContactBridge (plus their upstream closures). Runs in
 #                 parallel with shard-bridge: the import graph shows the
 #                 two root sets share only upstream leaves (PublicWilson,
@@ -251,8 +251,8 @@ jobs:
           echo "Shard A (PublicView + WilsonBridge) build failed: ${{ steps.build-shard.outcome }}."
           exit 1
 
-  shard-contact:
-    name: Shard B — ContactSpec + ContactBridge foundation
+  shard-contact-spec:
+    name: Shard B1 — ContactSpec foundation
     needs: deps
     runs-on: ubuntu-latest
     timeout-minutes: 355
@@ -289,14 +289,14 @@ jobs:
           lean --version
           lake --version
 
-      - name: Restore shard B cache (skip build if already banked)
+      - name: Restore shard B1 cache (skip build if already banked)
         id: shard-restore
         uses: actions/cache/restore@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-shard-contact-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          key: ym-shard-contact-spec-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
 
-      - name: Build foundation roots ContactSpec + ContactBridge
+      - name: Build foundation root ContactSpec
         id: build-shard
         if: steps.shard-restore.outputs.cache-hit != 'true'
         timeout-minutes: 300
@@ -304,42 +304,128 @@ jobs:
         working-directory: submissions/openai-20261028/submission
         run: |
           set -o pipefail
-          lake build ContactSpec ContactBridge 2>&1 | tee "$GITHUB_WORKSPACE/shard-contact-build.log"
-          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-contact-build-exit.txt"
+          lake build ContactSpec 2>&1 | tee "$GITHUB_WORKSPACE/shard-contact-spec-build.log"
+          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-contact-spec-build-exit.txt"
 
-      - name: Note when shard B came from cache
+      - name: Note when shard B1 came from cache
         if: steps.shard-restore.outputs.cache-hit == 'true'
         run: |
-          echo "shard B oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-build.log"
-          echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-contact-build-exit.txt"
+          echo "shard B1 oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-spec-build.log"
+          echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-contact-spec-build-exit.txt"
 
-      - name: Save shard B build cache (always, shard-scoped key)
+      - name: Save shard B1 build cache (always, shard-scoped key)
         if: always() && steps.shard-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-shard-contact-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          key: ym-shard-contact-spec-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
 
-      - name: Upload shard B logs
+      - name: Upload shard B1 logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ym-shard-contact-logs-run${{ github.run_id }}
+          name: ym-shard-contact-spec-logs-run${{ github.run_id }}
           path: |
-            shard-contact-build.log
-            shard-contact-build-exit.txt
+            shard-contact-spec-build.log
+            shard-contact-spec-build-exit.txt
           if-no-files-found: warn
           retention-days: 90
 
       - name: Gate — fail the shard if its build failed
         if: steps.build-shard.outcome == 'failure'
         run: |
-          echo "Shard B (ContactSpec + ContactBridge) build failed: ${{ steps.build-shard.outcome }}."
+          echo "Shard B1 (ContactSpec) build failed: ${{ steps.build-shard.outcome }}."
+          exit 1
+
+  shard-contact-bridge:
+    name: Shard B2 — ContactBridge foundation
+    needs: deps
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Check out the fork (full history, for the pin step)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pin the submission tree to 319ecd52 (working tree only)
+        run: |
+          set -euo pipefail
+          git cat-file -e "$PINNED_COMMIT^{commit}"
+          rm -rf "$SUB_PATH"
+          git checkout "$PINNED_COMMIT" -- "$SUB_PATH"
+          test -f "$SUB_PATH/lakefile.toml" && test -f "$SUB_PATH/lean-toolchain"
+
+      - name: Restore dependency build layer
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-deps-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+          restore-keys: |
+            ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json') }}-
+
+      - name: Install elan and the pinned Lean toolchain (v4.32.0)
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          elan default "$(cat lean-toolchain)"
+          lean --version
+          lake --version
+
+      - name: Restore Shard B2 cache (skip build if already banked)
+        id: shard-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Build foundation root ContactBridge
+        id: build-shard
+        if: steps.shard-restore.outputs.cache-hit != 'true'
+        timeout-minutes: 300
+        continue-on-error: true
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          set -o pipefail
+          lake build ContactBridge 2>&1 | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build.log"
+          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build-exit.txt"
+
+      - name: Note when Shard B2 came from cache
+        if: steps.shard-restore.outputs.cache-hit == 'true'
+        run: |
+          echo "Shard B2 oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build.log"
+          echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build-exit.txt"
+
+      - name: Save Shard B2 build cache (always, shard-scoped key)
+        if: always() && steps.shard-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Upload Shard B2 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ym-shard-contact-bridge-logs-run${{ github.run_id }}
+          path: |
+            shard-contact-bridge-build.log
+            shard-contact-bridge-build-exit.txt
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Gate — fail the shard if its build failed
+        if: steps.build-shard.outcome == 'failure'
+        run: |
+          echo "Shard B2 (ContactBridge) build failed: ${{ steps.build-shard.outcome }}."
           exit 1
 
   assemble:
     name: Assemble — WilsonConstruction tail + Ohta + AmendedSpec audit
-    needs: [shard-bridge, shard-contact]
+    needs: [shard-bridge, shard-contact-spec, shard-contact-bridge]
     runs-on: ubuntu-latest
     timeout-minutes: 355 # stay under GitHub's 360-minute hard kill
     steps:
@@ -376,7 +462,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-shard-contact-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          key: ym-shard-contact-spec-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
           fail-on-cache-miss: true
 
       - name: Install elan and the pinned Lean toolchain (v4.32.0)
