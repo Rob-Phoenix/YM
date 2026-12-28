@@ -375,7 +375,7 @@ jobs:
           lean --version
           lake --version
 
-      - name: Restore Shard B2 cache (skip build if already banked)
+      - name: Restore shard B2 cache (skip build if already banked)
         id: shard-restore
         uses: actions/cache/restore@v4
         with:
@@ -393,20 +393,20 @@ jobs:
           lake build ContactBridge 2>&1 | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build.log"
           echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build-exit.txt"
 
-      - name: Note when Shard B2 came from cache
+      - name: Note when shard B2 came from cache
         if: steps.shard-restore.outputs.cache-hit == 'true'
         run: |
-          echo "Shard B2 oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build.log"
+          echo "shard B2 oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build.log"
           echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build-exit.txt"
 
-      - name: Save Shard B2 build cache (always, shard-scoped key)
+      - name: Save shard B2 build cache (always, shard-scoped key)
         if: always() && steps.shard-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
           key: ym-shard-contact-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
 
-      - name: Upload Shard B2 logs
+      - name: Upload shard B2 logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -458,11 +458,17 @@ jobs:
           key: ym-shard-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
           fail-on-cache-miss: true
 
-      - name: Restore shard B build cache (merges into .lake/build)
+      - name: Restore shard B1 build cache (merges into .lake/build)
         uses: actions/cache/restore@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
           key: ym-shard-contact-spec-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Restore shard B2 build cache (merges into .lake/build)
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
           fail-on-cache-miss: true
 
       - name: Install elan and the pinned Lean toolchain (v4.32.0)
