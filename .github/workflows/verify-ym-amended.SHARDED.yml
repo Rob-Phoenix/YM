@@ -1,0 +1,450 @@
+# Niche paper #1 (Track C): build the Yang–Mills submission, Ohta's
+# OpenAIFiniteMass files, and the team's AmendedSpec statement layer, then
+# run the axiom audit.
+#
+# SHARDED version, 2026-12-27 (speedup pile item 3, Rob's approval
+# 2026-12-27 ~18:55 CST). Same file name and location as the current
+# workflow: .github/workflows/verify-ym-amended.yml in the Rob-Phoenix
+# fork of yang-mills-group/YM. Replaces the single-job build-and-audit
+# with four jobs:
+#
+#   deps          Pin step + integrity record + toolchain + Mathlib
+#                 prebuilt cache download. Saves the resulting .lake/build
+#                 (dependency oleans only) under a content key so every
+#                 later job restores it instead of re-fetching.
+#   shard-bridge  Builds the WilsonConstruction roots PublicView and
+#                 WilsonBridge (plus their upstream closures). Saves its
+#                 .lake/build slice under a shard-scoped key.
+#   shard-contact Builds the WilsonConstruction roots ContactSpec and
+#                 ContactBridge (plus their upstream closures). Runs in
+#                 parallel with shard-bridge: the import graph shows the
+#                 two root sets share only upstream leaves (PublicWilson,
+#                 ChallengeSpec) and neither imports the other.
+#   assemble      Restores deps + both shard caches into one .lake/build,
+#                 then runs the SAME `lake build WilsonConstruction`
+#                 command as the current workflow — Lake only has the
+#                 linear tail left (HierarchyBridge -> TraceBridge ->
+#                 Construction -> Solution -> ConcreteSU2, a chain the
+#                 import graph proves cannot be parallelised) — then the
+#                 unchanged Ohta/AmendedSpec compile + axiom audit, the
+#                 unchanged banked cache save, the unchanged artifact
+#                 (same eight files), and the unchanged final gate.
+#
+# Why this helps: run 52143317006 timed out at 270 minutes inside one
+# job's `lake build WilsonConstruction` (~16,608 of ~16,891 jobs done).
+# The two foundation shards now build concurrently on separate runners,
+# and the assemble job starts from their merged oleans instead of from
+# the dependency layer. The linear tail is irreducibly serial; no
+# sharding can remove it, and none is claimed to.
+#
+# Preserved from the current workflow, unchanged: the pin step and its
+# pinned-submission.txt record; the SOURCES.sha256 integrity record
+# (non-gating); the banked .lake/build cache key formulas (manifest +
+# toolchain + source hashes) and the prefix restore-keys; the Mathlib
+# cache-get step with its recorded outcome and the B3 from-source
+# fallback warning; the 270-minute continue-on-error build step in
+# assemble; the save-cache step (if: always(), unique per-run key) in
+# assemble; the artifact name and its eight files; the final gate.
+# Shard jobs save ONLY under shard-scoped keys, so the canonical banked
+# cache is still written exactly once, by assemble, as today.
+#
+# AUTHORIZATION: Rob (CEO), Dec 25, 2026, 21:50 CST — "Go ahead: build
+# the Yang–Mills and Ohta codebases for paper #1, including on GitHub."
+# Sharding approved by Rob, Dec 27, 2026.
+#
+# EXPECTED RUNTIME: deps ~15 min (cache hit) running once; the two
+# shards in parallel; assemble's tail build is the remaining serial
+# portion. A cold run should no longer be one 270-minute chain; if the
+# Mathlib cache misses (B3), the from-source fallback still banks
+# across runs exactly as before.
+
+name: Verify YM amended spec (niche paper 1)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PINNED_COMMIT: 319ecd5274241200b27bb5b143a59133fd670ea6
+  SUB_PATH: submissions/openai-20261028/submission
+
+jobs:
+  deps:
+    name: Pin + toolchain + Mathlib cache (dependency layer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out the fork (full history, for the pin step)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pin the submission tree to 319ecd52 (working tree only)
+        run: |
+          set -euo pipefail
+          {
+            echo "fork HEAD: $(git rev-parse HEAD)"
+            echo "pinned commit: $PINNED_COMMIT"
+            echo "submission tree at pinned commit: $(git rev-parse "$PINNED_COMMIT:$SUB_PATH")"
+          } | tee pinned-submission.txt
+          git cat-file -e "$PINNED_COMMIT^{commit}" || {
+            echo "ERROR: pinned commit $PINNED_COMMIT is not present in this fork's history." | tee -a pinned-submission.txt
+            exit 1
+          }
+          rm -rf "$SUB_PATH"
+          git checkout "$PINNED_COMMIT" -- "$SUB_PATH"
+          test -f "$SUB_PATH/lakefile.toml" && test -f "$SUB_PATH/lean-toolchain"
+          echo "submission tree pinned and lakefile/toolchain present" | tee -a pinned-submission.txt
+
+      - name: Record submission integrity check (SOURCES.sha256; non-gating)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd "$SUB_PATH"
+          if sha256sum -c SOURCES.sha256 > "$GITHUB_WORKSPACE/sources-sha256-check.txt" 2>&1; then
+            echo "SOURCES.sha256: all entries verify" | tee "$GITHUB_WORKSPACE/sources-sha256-outcome.txt"
+          else
+            echo "SOURCES.sha256: some entries did not verify — see sources-sha256-check.txt (non-gating in run 1; desk to review)" | tee "$GITHUB_WORKSPACE/sources-sha256-outcome.txt"
+          fi
+
+      - name: Install elan and the pinned Lean toolchain (v4.32.0)
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          elan default "$(cat lean-toolchain)"
+          lean --version
+          lake --version
+
+      - name: Restore dependency build layer (skip download if already banked)
+        id: deps-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-deps-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+
+      - name: Download Mathlib prebuilt cache (rev 81a5d257; source-build fallback)
+        if: steps.deps-restore.outputs.cache-hit != 'true'
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          set -o pipefail
+          if lake exe cache get 2>&1 | tee "$GITHUB_WORKSPACE/cache-get.log"; then
+            echo "cache-get outcome: prebuilt Mathlib oleans fetched" | tee "$GITHUB_WORKSPACE/cache-get-outcome.txt"
+          else
+            echo "cache-get outcome: MISS — Mathlib will build from source across banked runs (blocker B3)" | tee "$GITHUB_WORKSPACE/cache-get-outcome.txt"
+          fi
+
+      - name: Note when the dependency layer came from cache
+        if: steps.deps-restore.outputs.cache-hit == 'true'
+        run: |
+          echo "cache-get outcome: dependency layer restored from the deps cache; download skipped" | tee "$GITHUB_WORKSPACE/cache-get-outcome.txt"
+          echo "cache get skipped — dependency oleans restored from ym-deps cache" | tee "$GITHUB_WORKSPACE/cache-get.log"
+
+      - name: Save dependency build layer (.lake/build after cache get)
+        if: steps.deps-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-deps-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+
+      - name: Upload deps logs (merged into the final artifact by assemble)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ym-deps-logs-run${{ github.run_id }}
+          path: |
+            pinned-submission.txt
+            sources-sha256-check.txt
+            sources-sha256-outcome.txt
+            cache-get.log
+            cache-get-outcome.txt
+          if-no-files-found: warn
+          retention-days: 90
+
+  shard-bridge:
+    name: Shard A — PublicView + WilsonBridge foundation
+    needs: deps
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Check out the fork (full history, for the pin step)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pin the submission tree to 319ecd52 (working tree only)
+        run: |
+          set -euo pipefail
+          git cat-file -e "$PINNED_COMMIT^{commit}"
+          rm -rf "$SUB_PATH"
+          git checkout "$PINNED_COMMIT" -- "$SUB_PATH"
+          test -f "$SUB_PATH/lakefile.toml" && test -f "$SUB_PATH/lean-toolchain"
+
+      - name: Restore dependency build layer
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-deps-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+          restore-keys: |
+            ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json') }}-
+
+      - name: Install elan and the pinned Lean toolchain (v4.32.0)
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          elan default "$(cat lean-toolchain)"
+          lean --version
+          lake --version
+
+      - name: Restore shard A cache (skip build if already banked)
+        id: shard-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Build foundation roots PublicView + WilsonBridge
+        id: build-shard
+        if: steps.shard-restore.outputs.cache-hit != 'true'
+        timeout-minutes: 300
+        continue-on-error: true
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          set -o pipefail
+          lake build PublicView WilsonBridge 2>&1 | tee "$GITHUB_WORKSPACE/shard-bridge-build.log"
+          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-bridge-build-exit.txt"
+
+      - name: Note when shard A came from cache
+        if: steps.shard-restore.outputs.cache-hit == 'true'
+        run: |
+          echo "shard A oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-bridge-build.log"
+          echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-bridge-build-exit.txt"
+
+      - name: Save shard A build cache (always, shard-scoped key)
+        if: always() && steps.shard-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Upload shard A logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ym-shard-bridge-logs-run${{ github.run_id }}
+          path: |
+            shard-bridge-build.log
+            shard-bridge-build-exit.txt
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Gate — fail the shard if its build failed
+        if: steps.build-shard.outcome == 'failure'
+        run: |
+          echo "Shard A (PublicView + WilsonBridge) build failed: ${{ steps.build-shard.outcome }}."
+          exit 1
+
+  shard-contact:
+    name: Shard B — ContactSpec + ContactBridge foundation
+    needs: deps
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Check out the fork (full history, for the pin step)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pin the submission tree to 319ecd52 (working tree only)
+        run: |
+          set -euo pipefail
+          git cat-file -e "$PINNED_COMMIT^{commit}"
+          rm -rf "$SUB_PATH"
+          git checkout "$PINNED_COMMIT" -- "$SUB_PATH"
+          test -f "$SUB_PATH/lakefile.toml" && test -f "$SUB_PATH/lean-toolchain"
+
+      - name: Restore dependency build layer
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-deps-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+          restore-keys: |
+            ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json') }}-
+
+      - name: Install elan and the pinned Lean toolchain (v4.32.0)
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          elan default "$(cat lean-toolchain)"
+          lean --version
+          lake --version
+
+      - name: Restore shard B cache (skip build if already banked)
+        id: shard-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Build foundation roots ContactSpec + ContactBridge
+        id: build-shard
+        if: steps.shard-restore.outputs.cache-hit != 'true'
+        timeout-minutes: 300
+        continue-on-error: true
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          set -o pipefail
+          lake build ContactSpec ContactBridge 2>&1 | tee "$GITHUB_WORKSPACE/shard-contact-build.log"
+          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-contact-build-exit.txt"
+
+      - name: Note when shard B came from cache
+        if: steps.shard-restore.outputs.cache-hit == 'true'
+        run: |
+          echo "shard B oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-build.log"
+          echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-contact-build-exit.txt"
+
+      - name: Save shard B build cache (always, shard-scoped key)
+        if: always() && steps.shard-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Upload shard B logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ym-shard-contact-logs-run${{ github.run_id }}
+          path: |
+            shard-contact-build.log
+            shard-contact-build-exit.txt
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Gate — fail the shard if its build failed
+        if: steps.build-shard.outcome == 'failure'
+        run: |
+          echo "Shard B (ContactSpec + ContactBridge) build failed: ${{ steps.build-shard.outcome }}."
+          exit 1
+
+  assemble:
+    name: Assemble — WilsonConstruction tail + Ohta + AmendedSpec audit
+    needs: [shard-bridge, shard-contact]
+    runs-on: ubuntu-latest
+    timeout-minutes: 355 # stay under GitHub's 360-minute hard kill
+    steps:
+      - name: Check out the fork (full history, for the pin step)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pin the submission tree to 319ecd52 (working tree only)
+        run: |
+          set -euo pipefail
+          git cat-file -e "$PINNED_COMMIT^{commit}"
+          rm -rf "$SUB_PATH"
+          git checkout "$PINNED_COMMIT" -- "$SUB_PATH"
+          test -f "$SUB_PATH/lakefile.toml" && test -f "$SUB_PATH/lean-toolchain"
+
+      - name: Restore banked submission build cache (.lake/build only)
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          restore-keys: |
+            ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json') }}-
+
+      - name: Restore shard A build cache (merges into .lake/build)
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          fail-on-cache-miss: true
+
+      - name: Restore shard B build cache (merges into .lake/build)
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          fail-on-cache-miss: true
+
+      - name: Install elan and the pinned Lean toolchain (v4.32.0)
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          elan default "$(cat lean-toolchain)"
+          lean --version
+          lake --version
+
+      - name: Build the submission (WilsonConstruction tail; bank progress on timeout)
+        id: build-submission
+        timeout-minutes: 270
+        continue-on-error: true
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          set -o pipefail
+          lake build WilsonConstruction 2>&1 | tee "$GITHUB_WORKSPACE/submission-build.log"
+          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/submission-build-exit.txt"
+
+      - name: Save submission build cache (always, unique key per run)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ github.run_id }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Compile Ohta's files, AmendedSpec, and run the axiom audit
+        id: compile-ours
+        if: steps.build-submission.outcome == 'success'
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          SUB_DIR="$GITHUB_WORKSPACE/submissions/openai-20261028/submission" \
+          OHTA_DIR="$GITHUB_WORKSPACE/ohta/OpenAIFiniteMass" \
+            bash niche-paper-1/build-amended.sh \
+            2>&1 | tee "$GITHUB_WORKSPACE/amended-build-and-audit.log"
+
+      - name: Download deps logs (for the final artifact)
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: ym-deps-logs-run${{ github.run_id }}
+          path: ${{ github.workspace }}
+
+      - name: Upload logs and audit output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ym-amended-verify-run${{ github.run_id }}
+          path: |
+            pinned-submission.txt
+            sources-sha256-check.txt
+            sources-sha256-outcome.txt
+            cache-get.log
+            cache-get-outcome.txt
+            submission-build.log
+            submission-build-exit.txt
+            amended-build-and-audit.log
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Gate — fail the run if any stage did not complete
+        if: steps.build-submission.outcome != 'success' || steps.compile-ours.outcome != 'success'
+        run: |
+          echo "Run incomplete (submission build: ${{ steps.build-submission.outcome }}, compile/audit: ${{ steps.compile-ours.outcome }})."
+          echo "Progress was banked to the cache; re-run this workflow to resume."
+          exit 1
