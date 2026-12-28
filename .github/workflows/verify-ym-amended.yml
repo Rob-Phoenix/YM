@@ -2,61 +2,90 @@
 # OpenAIFiniteMass files, and the team's AmendedSpec statement layer, then
 # run the axiom audit.
 #
-# SHARDED version, 2026-12-27 (speedup pile item 3, Rob's approval
-# 2026-12-27 ~18:55 CST). Same file name and location as the current
-# workflow: .github/workflows/verify-ym-amended.yml in the Rob-Phoenix
-# fork of yang-mills-group/YM. Replaces the single-job build-and-audit
-# with four jobs:
+# RUN-6 WORKFLOW — READY TO COMMIT AND DISPATCH. Prepared Dec 28, 2026.
+# Rob authorized BOTH changes below effective immediately (Dec 28, 2026,
+# ~09:45 CST), NOT held for run 5's verdict: this combined file is the
+# main line and is dispatched as run 6 in parallel with run 5
+# (52304434580), which keeps building on the old workflow untouched.
+# Apply conditions and the dispatch checklist:
+# ~/workspace/paper1-b2-split/RUN6-APPLY-NOTES.md. This file combines TWO
+# changes on top of the live run-4/5 workflow (afd43e9):
 #
-#   deps          Pin step + integrity record + toolchain + Mathlib
-#                 prebuilt cache download. Saves the resulting .lake/build
-#                 (dependency oleans only) under a content key so every
-#                 later job restores it instead of re-fetching.
-#   shard-bridge  Builds the WilsonConstruction roots PublicView and
-#                 WilsonBridge (plus their upstream closures). Saves its
-#                 .lake/build slice under a shard-scoped key.
-#   shard-contact  Builds the WilsonConstruction roots ContactSpec and
-#                 ContactBridge (plus their upstream closures). Runs in
-#                 parallel with shard-bridge: the import graph shows the
-#                 two root sets share only upstream leaves (PublicWilson,
-#                 ChallengeSpec) and neither imports the other.
-#   assemble      Restores deps + both shard caches into one .lake/build,
-#                 then runs the SAME `lake build WilsonConstruction`
-#                 command as the current workflow — Lake only has the
-#                 linear tail left (HierarchyBridge -> TraceBridge ->
-#                 Construction -> Solution -> ConcreteSU2, a chain the
-#                 import graph proves cannot be parallelised) — then the
-#                 unchanged Ohta/AmendedSpec compile + axiom audit, the
-#                 unchanged banked cache save, the unchanged artifact
-#                 (same eight files), and the unchanged final gate.
+#   CHANGE 1 — B2 waist split (SPLIT-DESIGN.md). Job shard-contact-bridge
+#   is replaced by two serial jobs:
+#     shard-contact-bridge-core (B2a) builds the waist module
+#       YM.PhysicalNext.RG_NEXT_COMPLETE_REPEATABLE_NONLINEAR_STEP.Beam.Rest
+#       (closure exactly 2,817 modules) under key prefix
+#       ym-shard-contact-bridge-core-.
+#     shard-contact-bridge-top (B2b) needs B2a, restores B2a's cache with
+#       fail-on-cache-miss: true, then builds ContactBridge (only the
+#       upper 2,818 modules compile) under ym-shard-contact-bridge-top-.
+#       Its always-run save is cumulative over the whole .lake/build, so
+#       assemble restores ONLY the -top- cache for the bridge portion.
+#   Assemble: needs [shard-bridge, shard-contact-spec,
+#   shard-contact-bridge-top]; its shard-B restore uses the -top- key.
+#   The split-only pieces are fenced by "SPLIT-ONLY" comments so the
+#   cache-only fallback variant (Change 2 alone) can be produced by
+#   removing them cleanly if it is ever needed (RUN6-APPLY-NOTES.md §3).
 #
-# Why this helps: run 52143317006 timed out at 270 minutes inside one
-# job's `lake build WilsonConstruction` (~16,608 of ~16,891 jobs done).
-# The two foundation shards now build concurrently on separate runners,
-# and the assemble job starts from their merged oleans instead of from
-# the dependency layer. The linear tail is irreducibly serial; no
-# sharding can remove it, and none is claimed to.
+#   CHANGE 2 — Cache restructure (free-speedup hunt, Dec 28, 2026,
+#   ~/workspace/company/free-speedup-hunt-2026-12-28.md, items 1/2/4 and
+#   optimisation list 1/2/4). Applied to EVERY job, deps and Shard A
+#   included:
+#     (a) Every cache save runs under `if: always()` (combined with the
+#         existing not-already-banked guard), so a job killed at the
+#         300-minute step limit still banks its partial .lake/build and
+#         the next run resumes incrementally instead of starting cold.
+#     (b) Only the project's own .lake/build is ever cached (path
+#         submissions/openai-20261028/submission/.lake/build). Dependency
+#         (Mathlib) oleans are NEVER put in the GitHub cache — they are
+#         re-fetched in minutes by `lake exe cache get` in the deps job;
+#         caching them would burn most of the 10 GB per-repo quota.
+#         No .lake/packages path appears in any cache step.
+#     (c) Each shard's own restore gains a restore-keys fallback: the
+#         shard prefix + the SAME manifest/toolchain hash segment, so a
+#         source-hash roll degrades to a warm partial restore (the build
+#         still runs — actions/cache sets cache-hit only on an exact
+#         primary-key match) instead of a cold one. Primary key
+#         formulas and their hash inputs are UNCHANGED everywhere.
+#         Restores marked fail-on-cache-miss: true deliberately get NO
+#         restore-keys: a fallback hit there would silently merge a
+#         stale shard layer into assemble.
+#     (d) lean-action trap audit: this workflow does NOT use
+#         leanprover/lean-action anywhere — elan is installed by an
+#         explicit step and every cache save is an explicit
+#         actions/cache/save step placed AFTER its build step — so the
+#         build:false + manual-build trap (cache saved before the
+#         build, project oleans never cached) does not apply. Verified
+#         by inspection of every job below, Dec 28, 2026.
+#
+# CACHE-KEY CONTINUITY (SPLIT-DESIGN.md §4): no .lean file, lake-manifest,
+# lean-toolchain or lakefile changes; the key formulas of deps,
+# shard-bridge (Shard A) and shard-contact-spec (B1) are byte-identical
+# to afd43e9, so B1's banked cache (ym-shard-contact-spec-54442e…) and
+# Shard A's stay valid. The new sub-shards use new prefixes with the same
+# two hash segments appended. The old ym-shard-contact-bridge-… cache is
+# orphaned by Change 1; GitHub evicts it on its own.
 #
 # Preserved from the current workflow, unchanged: the pin step and its
 # pinned-submission.txt record; the SOURCES.sha256 integrity record
-# (non-gating); the banked .lake/build cache key formulas (manifest +
-# toolchain + source hashes) and the prefix restore-keys; the Mathlib
-# cache-get step with its recorded outcome and the B3 from-source
-# fallback warning; the 270-minute continue-on-error build step in
-# assemble; the save-cache step (if: always(), unique per-run key) in
-# assemble; the artifact name and its eight files; the final gate.
-# Shard jobs save ONLY under shard-scoped keys, so the canonical banked
-# cache is still written exactly once, by assemble, as today.
+# (non-gating); the Mathlib cache-get step with its recorded outcome and
+# the B3 from-source fallback warning; the 270-minute continue-on-error
+# build step in assemble; the assemble banked-cache save (if: always(),
+# unique per-run key); the artifact name and its eight files; the final
+# gate. Shard jobs save ONLY under shard-scoped keys, so the canonical
+# banked cache is still written exactly once, by assemble.
 #
 # AUTHORIZATION: Rob (CEO), Dec 25, 2026, 21:50 CST — "Go ahead: build
 # the Yang–Mills and Ohta codebases for paper #1, including on GitHub."
-# Sharding approved by Rob, Dec 27, 2026.
+# Sharding approved by Rob, Dec 27, 2026. B2 split + cache restructure
+# approved by Rob, Dec 28, 2026.
 #
-# EXPECTED RUNTIME: deps ~15 min (cache hit) running once; the two
-# shards in parallel; assemble's tail build is the remaining serial
-# portion. A cold run should no longer be one 270-minute chain; if the
-# Mathlib cache misses (B3), the from-source fallback still banks
-# across runs exactly as before.
+# EXPECTED RUNTIME: deps ~15 min (cache hit) running once; Shard A, B1
+# and B2a in parallel after deps; B2b after B2a; assemble's tail build is
+# the remaining serial portion. Each B2 half projects to ~150–185 min at
+# the observed ~33 jobs/min (SPLIT-DESIGN.md §3 — a planning figure, not
+# a guarantee; the first split run is the measurement).
 
 name: Verify YM amended spec (niche paper 1)
 
@@ -126,6 +155,11 @@ jobs:
         with:
           path: submissions/openai-20261028/submission/.lake/build
           key: ym-deps-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+          # RUN6 cache restructure (c): prefix fallback to the most recent
+          # deps layer if the exact key ever rolls. A fallback hit leaves
+          # cache-hit != 'true', so the cache-get download still runs.
+          restore-keys: |
+            ym-deps-lake-build-
 
       - name: Download Mathlib prebuilt cache (rev 81a5d257; source-build fallback)
         if: steps.deps-restore.outputs.cache-hit != 'true'
@@ -145,7 +179,9 @@ jobs:
           echo "cache get skipped — dependency oleans restored from ym-deps cache" | tee "$GITHUB_WORKSPACE/cache-get.log"
 
       - name: Save dependency build layer (.lake/build after cache get)
-        if: steps.deps-restore.outputs.cache-hit != 'true'
+        # RUN6 cache restructure (a): always() so even a killed deps job
+        # banks the layer it managed to fetch.
+        if: always() && steps.deps-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
@@ -209,6 +245,10 @@ jobs:
         with:
           path: submissions/openai-20261028/submission/.lake/build
           key: ym-shard-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          # RUN6 cache restructure (c): same-prefix fallback (primary key
+          # formula unchanged; a fallback hit still runs the build, warm).
+          restore-keys: |
+            ym-shard-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-
 
       - name: Build foundation roots PublicView + WilsonBridge
         id: build-shard
@@ -295,6 +335,11 @@ jobs:
         with:
           path: submissions/openai-20261028/submission/.lake/build
           key: ym-shard-contact-spec-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          # RUN6 cache restructure (c): same-prefix fallback (primary key
+          # formula unchanged — B1's banked cache ym-shard-contact-spec-
+          # 54442e… still matches the primary key exactly).
+          restore-keys: |
+            ym-shard-contact-spec-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-
 
       - name: Build foundation root ContactSpec
         id: build-shard
@@ -337,8 +382,14 @@ jobs:
           echo "Shard B1 (ContactSpec) build failed: ${{ steps.build-shard.outcome }}."
           exit 1
 
-  shard-contact-bridge:
-    name: Shard B2 — ContactBridge foundation
+  # ================= SPLIT-ONLY (Change 1) — BEGIN =================
+  # The two jobs below replace the single live job shard-contact-bridge.
+  # They are part of the authorized run-6 main line. ONLY for the
+  # cache-only fallback variant: delete both jobs and restore the single
+  # shard-contact-bridge job per RUN6-APPLY-NOTES.md §3; the cache
+  # restructure (Change 2) elsewhere in this file still applies there.
+  shard-contact-bridge-core:
+    name: Shard B2a — ContactBridge core (waist module, lower 2,817 modules)
     needs: deps
     runs-on: ubuntu-latest
     timeout-minutes: 355
@@ -375,14 +426,18 @@ jobs:
           lean --version
           lake --version
 
-      - name: Restore shard B2 cache (skip build if already banked)
+      - name: Restore shard B2a cache (skip build if already banked)
         id: shard-restore
         uses: actions/cache/restore@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-shard-contact-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          key: ym-shard-contact-bridge-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          # RUN6 cache restructure (c): same-prefix fallback (primary key
+          # formula unchanged; a fallback hit still runs the build, warm).
+          restore-keys: |
+            ym-shard-contact-bridge-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-
 
-      - name: Build foundation root ContactBridge
+      - name: Build ContactBridge core (waist module Beam.Rest)
         id: build-shard
         if: steps.shard-restore.outputs.cache-hit != 'true'
         timeout-minutes: 300
@@ -390,42 +445,146 @@ jobs:
         working-directory: submissions/openai-20261028/submission
         run: |
           set -o pipefail
-          lake build ContactBridge 2>&1 | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build.log"
-          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build-exit.txt"
+          lake build YM.PhysicalNext.RG_NEXT_COMPLETE_REPEATABLE_NONLINEAR_STEP.Beam.Rest 2>&1 | tee "$GITHUB_WORKSPACE/shard-contact-bridge-core-build.log"
+          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-core-build-exit.txt"
 
-      - name: Note when shard B2 came from cache
+      - name: Note when shard B2a came from cache
         if: steps.shard-restore.outputs.cache-hit == 'true'
         run: |
-          echo "shard B2 oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build.log"
-          echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-build-exit.txt"
+          echo "shard B2a oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-core-build.log"
+          echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-core-build-exit.txt"
 
-      - name: Save shard B2 build cache (always, shard-scoped key)
+      - name: Save shard B2a build cache (always, shard-scoped key)
         if: always() && steps.shard-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-shard-contact-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          key: ym-shard-contact-bridge-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
 
-      - name: Upload shard B2 logs
+      - name: Upload shard B2a logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ym-shard-contact-bridge-logs-run${{ github.run_id }}
+          name: ym-shard-contact-bridge-core-logs-run${{ github.run_id }}
           path: |
-            shard-contact-bridge-build.log
-            shard-contact-bridge-build-exit.txt
+            shard-contact-bridge-core-build.log
+            shard-contact-bridge-core-build-exit.txt
           if-no-files-found: warn
           retention-days: 90
 
       - name: Gate — fail the shard if its build failed
         if: steps.build-shard.outcome == 'failure'
         run: |
-          echo "Shard B2 (ContactBridge) build failed: ${{ steps.build-shard.outcome }}."
+          echo "Shard B2a (ContactBridge core) build failed: ${{ steps.build-shard.outcome }}."
           exit 1
+
+  shard-contact-bridge-top:
+    name: Shard B2b — ContactBridge top (upper 2,818 modules, on B2a cache)
+    needs: [deps, shard-contact-bridge-core]
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Check out the fork (full history, for the pin step)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pin the submission tree to 319ecd52 (working tree only)
+        run: |
+          set -euo pipefail
+          git cat-file -e "$PINNED_COMMIT^{commit}"
+          rm -rf "$SUB_PATH"
+          git checkout "$PINNED_COMMIT" -- "$SUB_PATH"
+          test -f "$SUB_PATH/lakefile.toml" && test -f "$SUB_PATH/lean-toolchain"
+
+      - name: Restore dependency build layer
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-deps-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}
+          restore-keys: |
+            ym-sub-lake-build-${{ hashFiles('submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json') }}-
+
+      # SPLIT-ONLY step: B2b starts from B2a's banked cache. No
+      # restore-keys here on purpose (RUN6 header, Change 2c): a
+      # fail-on-cache-miss restore must not fall back to a stale layer.
+      - name: Restore shard B2a build cache (merges into .lake/build)
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-bridge-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          fail-on-cache-miss: true
+
+      - name: Install elan and the pinned Lean toolchain (v4.32.0)
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          elan default "$(cat lean-toolchain)"
+          lean --version
+          lake --version
+
+      - name: Restore shard B2b cache (skip build if already banked)
+        id: shard-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-bridge-top-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          # RUN6 cache restructure (c): same-prefix fallback (primary key
+          # formula unchanged; a fallback hit still runs the build, warm).
+          restore-keys: |
+            ym-shard-contact-bridge-top-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-
+
+      - name: Build foundation root ContactBridge (top half only; core restored)
+        id: build-shard
+        if: steps.shard-restore.outputs.cache-hit != 'true'
+        timeout-minutes: 300
+        continue-on-error: true
+        working-directory: submissions/openai-20261028/submission
+        run: |
+          set -o pipefail
+          lake build ContactBridge 2>&1 | tee "$GITHUB_WORKSPACE/shard-contact-bridge-top-build.log"
+          echo "lake build exit: ${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-top-build-exit.txt"
+
+      - name: Note when shard B2b came from cache
+        if: steps.shard-restore.outputs.cache-hit == 'true'
+        run: |
+          echo "shard B2b oleans restored from the shard cache; build skipped" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-top-build.log"
+          echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/shard-contact-bridge-top-build-exit.txt"
+
+      - name: Save shard B2b build cache (always, shard-scoped key, cumulative)
+        if: always() && steps.shard-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: submissions/openai-20261028/submission/.lake/build
+          key: ym-shard-contact-bridge-top-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+
+      - name: Upload shard B2b logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ym-shard-contact-bridge-top-logs-run${{ github.run_id }}
+          path: |
+            shard-contact-bridge-top-build.log
+            shard-contact-bridge-top-build-exit.txt
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Gate — fail the shard if its build failed
+        if: steps.build-shard.outcome == 'failure'
+        run: |
+          echo "Shard B2b (ContactBridge top) build failed: ${{ steps.build-shard.outcome }}."
+          exit 1
+  # ================= SPLIT-ONLY (Change 1) — END =================
 
   assemble:
     name: Assemble — WilsonConstruction tail + Ohta + AmendedSpec audit
-    needs: [shard-bridge, shard-contact-spec, shard-contact-bridge]
+    # SPLIT-ONLY (Change 1): in the cache-only fallback variant this
+    # becomes needs: [shard-bridge, shard-contact-spec,
+    # shard-contact-bridge] — see RUN6-APPLY-NOTES.md §3.
+    needs: [shard-bridge, shard-contact-spec, shard-contact-bridge-top]
     runs-on: ubuntu-latest
     timeout-minutes: 355 # stay under GitHub's 360-minute hard kill
     steps:
@@ -463,12 +622,18 @@ jobs:
         with:
           path: submissions/openai-20261028/submission/.lake/build
           key: ym-shard-contact-spec-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          fail-on-cache-miss: true
 
-      - name: Restore shard B2 build cache (merges into .lake/build)
+      # SPLIT-ONLY (Change 1): this restore replaces the live workflow's
+      # "Restore shard B build cache" step (key ym-shard-contact-bridge-…).
+      # B2b's save is cumulative over the whole .lake/build (deps + core +
+      # top), so assemble does NOT restore the B2a core cache separately.
+      # No restore-keys: fail-on-cache-miss must stay strict (header, 2c).
+      - name: Restore shard B2b build cache (merges into .lake/build)
         uses: actions/cache/restore@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-shard-contact-bridge-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
+          key: ym-shard-contact-bridge-top-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ hashFiles('submissions/openai-20261028/submission/**/*.lean') }}
           fail-on-cache-miss: true
 
       - name: Install elan and the pinned Lean toolchain (v4.32.0)
