@@ -76,3 +76,6 @@ cd "$HERE"
 "$LEANBIN" -o "$OUT/AmendedSpec.olean" -i "$OUT/AmendedSpec.ilean" AmendedSpec.lean
 echo "== axiom audit"
 "$LEANBIN" AuditAmended.lean
+echo "== leanchecker --fresh =="
+LEANCHECKERBIN="$(dirname "$LEANBIN")/leanchecker"
+time "$LEANCHECKERBIN" -v --fresh "$OUT/AmendedSpec.olean"
