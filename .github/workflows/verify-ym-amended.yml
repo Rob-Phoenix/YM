@@ -15,7 +15,8 @@
 #     module YM.Integration.ChronPreconstruction.Bardo — 1,974 of the
 #     3,830 tail-remainder modules sit in its closure — under a
 #     300-minute step, and banks .lake/build under the new stage key
-#     ym-tail-core-… (if: always(), own .lake/build only).
+#     ym-tail-core-v3-… (verified layers only — see the RUN-13 note
+#     below; own .lake/build only).
 #   tail-top (Tail 2) needs tail-core, restores the same layers plus
 #     tail-core's cache (fail-on-cache-miss, Bardo-olean presence
 #     check — the RUN-7 handoff pattern), then runs the UNCHANGED
@@ -34,6 +35,32 @@
 # only, and the final build target is unchanged, so the audit consumes
 # the identical olean set. Apply ONLY on run 8's verdict (DESIGN.md §8):
 # if run 8 succeeds, archive this file unapplied.
+# =====================================================================
+
+# =====================================================================
+# RUN-13 FIX (staged Dec 29, 2026) — poisoned tail-core cache.
+# Run 9's Tail 1 build FAILED but still banked its .lake/build under
+# the tail-core key: the build step is continue-on-error and the save
+# step's condition never required build success, so a layer WITHOUT
+# ChronPreconstruction.Bardo.olean was saved as if it were Tail 1's
+# output. Runs 10-12 then exact-hit that bank in Tail 1 (build and
+# save skipped) while Tail 2 restored it and died at its waist-olean
+# presence check within ~3 minutes — Tail 2 has never actually built.
+# Two changes, tail-core only:
+#   (1) CACHE BUST: the tail-core key prefix is salted to
+#       ym-tail-core-v3-... everywhere it appears (tail-core restore +
+#       save, tail-top restore, and both restore-keys fallbacks), so
+#       neither an exact key nor any prefix fallback can ever match
+#       the poisoned pre-v3 entry again.
+#   (2) VERIFIED SAVE: a new "Verify the built layer holds the waist
+#       module" step mirrors tail-top's Bardo.olean find check, and
+#       the save step now requires build-tail outcome == 'success'
+#       AND that check's bardo-present output == 'true'. A failed or
+#       partial build can never bank again; the cache-hit skip path
+#       is unchanged. Deliberate cost: partial progress from a
+#       timed-out Tail 1 build is no longer banked — a re-run resumes
+#       from the banked + shard layers instead.
+# Everything else is byte-identical to the TAIL-SPLIT workflow.
 # =====================================================================
 
 # Niche paper #1 (Track C): build the Yang–Mills submission, Ohta's
@@ -806,11 +833,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-tail-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ steps.src-hash.outputs.srchash }}
+          key: ym-tail-core-v3-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ steps.src-hash.outputs.srchash }}
           # Same-prefix fallback, as for the shards: a fallback hit
           # leaves cache-hit != 'true', so the build still runs, warm.
           restore-keys: |
-            ym-tail-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-
+            ym-tail-core-v3-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-
 
       - name: Install elan and the pinned Lean toolchain (v4.32.0)
         working-directory: submissions/openai-20261028/submission
@@ -840,16 +867,33 @@ jobs:
           echo "tail-core oleans restored from the tail-core cache; build skipped" | tee "$GITHUB_WORKSPACE/tail-core-build.log"
           echo "lake build exit: cache-hit" | tee "$GITHUB_WORKSPACE/tail-core-build-exit.txt"
 
-      - name: Save tail-core build cache (always, stage-scoped key)
-        # Save only if the build step actually ran — a job that died
-        # before building must not bank a shards-only layer (RUN-7 fix
-        # pattern). if: always() banks partial progress on a timeout,
-        # so the next stage/run resumes instead of starting cold.
-        if: always() && steps.tail-restore.outputs.cache-hit != 'true' && steps.build-tail.outcome != 'skipped'
+      - name: Verify the built layer holds the waist module (gate for banking)
+        id: verify-tail
+        if: steps.tail-restore.outputs.cache-hit != 'true' && steps.build-tail.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          if find "$SUB_PATH/.lake/build" -name 'Bardo.olean' -path '*ChronPreconstruction*' | grep -q .; then
+            echo "waist module olean (ChronPreconstruction.Bardo) present — this layer may be banked"
+            echo "bardo-present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::waist module olean (ChronPreconstruction.Bardo) NOT found — this layer will NOT be banked (RUN-13 fix)."
+            echo "bardo-present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save tail-core build cache (verified layers only, stage-scoped key)
+        # RUN-13 hardening: bank ONLY a verified layer — the build
+        # must have succeeded AND the waist-olean check above must
+        # have found Bardo.olean. Run 9 banked a failed build's layer
+        # under this key (the old condition never required success),
+        # and runs 10-12 exact-hit that poisoned bank from then on.
+        # A failed or partial build now banks nothing; if the verify
+        # step was skipped, its output is empty and this stays off.
+        # The cache-hit skip path above is unchanged.
+        if: always() && steps.tail-restore.outputs.cache-hit != 'true' && steps.build-tail.outcome == 'success' && steps.verify-tail.outputs.bardo-present == 'true'
         uses: actions/cache/save@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-tail-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ steps.src-hash.outputs.srchash }}
+          key: ym-tail-core-v3-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ steps.src-hash.outputs.srchash }}
 
       - name: Upload tail-core logs
         if: always()
@@ -866,7 +910,7 @@ jobs:
         if: steps.build-tail.outcome == 'failure'
         run: |
           echo "Tail 1 (waist module ChronPreconstruction.Bardo) build failed: ${{ steps.build-tail.outcome }}."
-          echo "Progress was banked to the tail-core cache; re-run this workflow to resume."
+          echo "Nothing was banked: the RUN-13 verified-save gate banks only successful builds with Bardo.olean present. Re-run this workflow to resume from the banked + shard layers."
           exit 1
 
   tail-top:
@@ -935,9 +979,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: submissions/openai-20261028/submission/.lake/build
-          key: ym-tail-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ steps.src-hash.outputs.srchash }}
+          key: ym-tail-core-v3-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-${{ steps.src-hash.outputs.srchash }}
           restore-keys: |
-            ym-tail-core-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-
+            ym-tail-core-v3-${{ hashFiles('submissions/openai-20261028/submission/lake-manifest.json', 'submissions/openai-20261028/submission/lean-toolchain') }}-
           fail-on-cache-miss: true
 
       - name: Verify the restored tail-core layer holds the waist module (fail loudly if not)
