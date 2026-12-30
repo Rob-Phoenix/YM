@@ -119,7 +119,9 @@ here; the proof (continuity + compactness + finite measure) is milestone 2. -/
 theorem Reconstructed.mixture_integrable (hR : T.Reconstructed) {n : ℕ}
     (a : Fin n → T.Tag) (x : Points n) (h : x ∈ WilsonFamily.separated n) :
     Integrable (fun i => T.correlation (some i) a x) T.phaseMeasure := by
-  sorry
+  haveI : IsProbabilityMeasure T.phaseMeasure := hR.normalized
+    exact (hR.characterContinuity a x h).integrable_of_hasCompactSupport
+        (isCompact_univ.of_isClosed_subset isClosed_tsupport (subset_univ _))
 
 end Hierarchy
 
